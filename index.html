@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Voice</title>
+<style>
+:root{color-scheme:light;--bg:#e9e4df;--ink:#2b2422;--card:#f6f3f0;--act:#7a0e18}
+body{margin:0 auto;max-width:480px;padding:16px;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
+video{width:100%;border-radius:16px;background:#000;transform:scaleX(-1)}
+#said{font-size:2rem;font-weight:700;min-height:3rem;text-align:center}
+input,select,button{font:inherit;padding:12px;border-radius:10px;border:1px solid var(--act);width:100%;box-sizing:border-box;margin:4px 0;background:var(--card);color:var(--ink)}
+button{background:var(--act);color:#fff}
+</style>
+</head>
+<body>
+<h1>Hand Voice</h1>
+<video id="cam" autoplay playsinline muted></video>
+<p id="said" aria-live="polite"></p>
+<p id="status">Press Start camera.</p>
+<button id="start">Start camera</button>
+<select id="lang"><option value="en-IN">English voice</option><option value="ta-IN">Tamil voice</option></select>
+<input id="word" placeholder="Meaning, e.g. I need water">
+<button id="teach">Teach this hand sign</button>
+<button id="clear">Delete all signs</button>
+
+<script type="module">
+import {HandLandmarker, FilesetResolver} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm";
+const $ = id => document.getElementById(id);
+let signs = [];
+try { signs = JSON.parse(localStorage.getItem("signs")) || []; } catch {}
+const save = () => { try { localStorage.setItem("signs", JSON.stringify(signs)); } catch {} };
+let model, hand = null, last = "", count = 0, spoken = "";
+
+// Make the hand shape independent of position and size
+function shape(p){
+  const pts = p.map(q => [q.x - p[0].x, q.y - p[0].y]);
+  const size = Math.max(...pts.map(q => Math.hypot(...q))) || 1;
+  return pts.flat().map(v => v / size);
+}
+const distance = (a,b) => Math.sqrt(a.reduce((s,v,i) => s + (v-b[i])**2, 0));
+
+function loop(){
+  const found = model.detectForVideo($("cam"), performance.now()).landmarks[0];
+  hand = found ? shape(found) : null;
+  let best = "", score = 0.6; // lower = stricter
+  if (hand) for (const s of signs){
+    const d = distance(hand, s.shape);
+    if (d < score){ score = d; best = s.word; }
+  }
+  count = best === last ? count + 1 : 0;
+  last = best;
+  if (count === 15){
+    $("said").textContent = best;
+    if (best && best !== spoken){
+      const u = new SpeechSynthesisUtterance(best);
+      u.lang = $("lang").value;
+      speechSynthesis.cancel(); speechSynthesis.speak(u);
+    }
+    spoken = best;
+  }
+  requestAnimationFrame(loop);
+}
+
+$("start").onclick = async () => {
+  $("start").disabled = true;
+  $("status").textContent = "Loading, please wait…";
+  try {
+    const files = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    model = await HandLandmarker.createFromOptions(files, {
+      baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"},
+      runningMode:"VIDEO", numHands:1
+    });
+    $("cam").srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"}});
+    await $("cam").play();
+    $("status").textContent = "Show one hand, type its meaning, then press Teach.";
+    loop();
+  } catch (e) {
+    $("status").textContent = "Could not start: " + e.message + ". Allow the camera and try again.";
+    $("start").disabled = false;
+  }
+};
+$("teach").onclick = () => {
+  const word = $("word").value.trim();
+  if (!hand || !word){ $("status").textContent = "Start the camera, show your hand and type a meaning."; return; }
+  signs.push({word, shape:hand}); save();
+  $("status").textContent = "Saved: " + word;
+};
+$("clear").onclick = () => { signs = []; save(); $("status").textContent = "All signs deleted."; };
+</script>
+</body>
+</html>
